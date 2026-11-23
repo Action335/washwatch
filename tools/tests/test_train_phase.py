@@ -125,6 +125,51 @@ def test_context_features_are_causal():
     pd.testing.assert_frame_equal(a.loc[cut, tp.FEATURES], b.loc[cut, tp.FEATURES])
 
 
+def test_after_gap_marks_only_the_ten_minutes_after_a_hole():
+    cycles = cycle_times(1)
+    raw = synth_feed(cycles)
+    s = cycles[0][0]
+    t = pd.to_datetime(raw["time"])
+    hole = (t >= s + pd.Timedelta(minutes=10)) & (t < s + pd.Timedelta(minutes=30))
+    feed = tp.prepare(raw[~hole])
+    gap = tp.after_gap(feed)
+    at = lambda ts: feed.index[feed["dt"].searchsorted(ts)]  # noqa: E731
+    assert not gap[at(s + pd.Timedelta(minutes=5))]  # before the hole: its past is complete
+    assert gap[at(s + pd.Timedelta(minutes=30))]  # first window after it
+    assert gap[at(s + pd.Timedelta(minutes=39))]
+    assert not gap[at(s + pd.Timedelta(minutes=41))]  # 10 min later the context is whole again
+    assert gap.sum() == 300  # 10 min of 2 s windows
+
+
+def test_idle_logging_rate_is_not_a_gap():
+    raw = synth_feed([], hours=2).iloc[::15]  # one window per 30 s, like the gateway's idle log
+    assert not tp.after_gap(tp.prepare(raw)).any()
+
+
+def test_gap_is_per_washer():
+    raw1 = synth_feed([], washer=1, hours=2)
+    raw2 = synth_feed([], washer=2, hours=2, seed=1)
+    t = pd.to_datetime(raw1["time"])
+    raw1 = raw1[(t < T0 + pd.Timedelta(minutes=30)) | (t >= T0 + pd.Timedelta(minutes=60))]
+    feed = tp.prepare(pd.concat([raw1, raw2]))
+    gap = tp.after_gap(feed)
+    assert gap[feed["washer"] == 1].any()
+    assert not gap[feed["washer"] == 2].any()
+
+
+def test_run_leaves_out_windows_after_a_gap():
+    cycles = cycle_times(3)
+    raw = synth_feed(cycles, hours=6)
+    s = cycles[1][0]
+    t = pd.to_datetime(raw["time"])
+    raw = raw[~((t >= s + pd.Timedelta(minutes=10)) & (t < s + pd.Timedelta(minutes=30)))]
+    full = tp.run(synth_feed(cycles, hours=6), labels_for(cycles), max_depth=5)
+    cut = tp.run(raw, labels_for(cycles), max_depth=5)
+    assert full["after_gap"] == 0
+    assert cut["after_gap"] == 300
+    assert cut["n_windows"] == full["n_windows"] - 600 - 300  # the hole itself, then its 10-min shadow
+
+
 def test_end_to_end_beats_the_threshold_rule_on_unseen_cycles():
     cycles = cycle_times(6)
     feed = synth_feed(cycles, hours=10)

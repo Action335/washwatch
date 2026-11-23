@@ -17,6 +17,11 @@ mean and max of vstd, the mean of lo and hi, and the fraction of windows with vs
 past windows are used, so the gateway can compute the same thing live. The context is what lets a
 model tell a quiet soak inside a cycle from an idle washer, which no single-window threshold can.
 
+Gaps: when the Feed has a hole (gateway offline or rebooted, e.g. 23 Nov 12:23-13:00), the windows
+in the 10 minutes after it have context built from too little data, so they are left out of
+training and testing. A gap is two consecutive windows of one washer more than --max-gap seconds
+apart (idle logging is one window per 30 s, so the default 120 s does not flag normal idle data).
+
 Model: a decision tree (exported to C if/else, no library, for the ESP32 gateway: E7). It is
 tested on whole cycles it did not train on (GroupKFold by cycle) and compared with the firmware's
 current threshold rule on the same windows.
@@ -42,6 +47,7 @@ TZ = "Asia/Bangkok"
 IDLE, WASH, SPIN, UNKNOWN = 0, 1, 2, -1  # same numbers as PHASE_* in lib/ww_proto/src/ww_msg.h
 CLASS_NAMES = {IDLE: "idle", WASH: "wash", SPIN: "spin"}
 MOVING_MG = 6  # LOG_MOVING_VSTD_MG in lib/ww_proto/src/batch_json.h
+MAX_GAP_S = 120  # > IDLE_LOG_EVERY (30 s) plus a few lost packets: a longer hole is a real gap
 BASE = ["std", "p2p", "vstd", "lo", "hi"]
 CONTEXT_WINDOWS = {"1m": "60s", "5m": "300s", "10m": "600s"}
 FEATURES = BASE + [
@@ -131,6 +137,18 @@ def add_context(feed: pd.DataFrame) -> pd.DataFrame:
     return pd.concat(parts).loc[feed.index]
 
 
+def after_gap(feed: pd.DataFrame, max_gap_s: float = MAX_GAP_S) -> pd.Series:
+    """True for windows whose longest context window (10 min) reaches back into a Feed gap."""
+    lookback = max(pd.Timedelta(span) for span in CONTEXT_WINDOWS.values())
+    out = pd.Series(False, index=feed.index)
+    for _, sub in feed.groupby("washer", sort=False):
+        t = sub["dt"]
+        gap_ends = t[t.diff() > pd.Timedelta(seconds=max_gap_s)]
+        for end in gap_ends:
+            out[sub.index[(t >= end) & (t < end + lookback)]] = True
+    return out
+
+
 def firmware_rule_thresholds() -> tuple[float, float]:
     """STD_WASH_MG and STD_SPIN_MG from the firmware, so the baseline is the rule actually flashed."""
     text = (ROOT / "lib" / "ww_proto" / "src" / "features.h").read_text(encoding="utf-8")
@@ -160,7 +178,8 @@ def scores(y_true, y_pred) -> dict:
     }
 
 
-def run(feed_raw: pd.DataFrame, labels_raw: pd.DataFrame, max_depth: int = 5, margin_min: float = 30) -> dict:
+def run(feed_raw: pd.DataFrame, labels_raw: pd.DataFrame, max_depth: int = 5, margin_min: float = 30,
+        max_gap_s: float = MAX_GAP_S) -> dict:
     from sklearn.model_selection import GroupKFold, cross_val_predict
     from sklearn.tree import DecisionTreeClassifier
 
@@ -170,7 +189,9 @@ def run(feed_raw: pd.DataFrame, labels_raw: pd.DataFrame, max_depth: int = 5, ma
                          "(date, washer, start, spin_start, done, ...).")
     feed = add_context(prepare(feed_raw))
     y, group = label_windows(feed, labels, margin_min)
-    keep = (y != UNKNOWN).to_numpy()
+    gap = after_gap(feed, max_gap_s)
+    n_after_gap = int(((y != UNKNOWN) & gap).sum())
+    keep = ((y != UNKNOWN) & ~gap).to_numpy()
     X, yk, gk = feed.loc[keep, FEATURES], y[keep].to_numpy(), group[keep].to_numpy()
     if len(yk) == 0:
         raise SystemExit("The labelled cycles have no matching windows in feed_all.csv "
@@ -185,6 +206,7 @@ def run(feed_raw: pd.DataFrame, labels_raw: pd.DataFrame, max_depth: int = 5, ma
     res = {"model": model, "X": X, "y": yk, "groups": gk, "n_cycles": len(cycles), "n_windows": int(len(yk)),
            "label_counts": {CLASS_NAMES[c]: int((yk == c).sum()) for c in (IDLE, WASH, SPIN)},
            "unlabelled_running": int(((y == UNKNOWN) & (group != "")).sum()),
+           "after_gap": n_after_gap,
            "baseline": scores(yk, rule_baseline(feed.loc[keep])), "cv": None, "per_cycle": {}, "note": ""}
     if len(cycles) < 2:
         res["note"] = ("Only one labelled cycle: need at least 2 to test on a cycle the model has not seen. "
@@ -264,6 +286,7 @@ def report(res: dict, args) -> str:
              f"- Labelled cycles: **{res['n_cycles']}**; labelled windows: {res['n_windows']} "
              f"({', '.join(f'{k} {v}' for k, v in res['label_counts'].items())})",
              f"- Running windows left out (cycle without spin_start): {res['unlabelled_running']}",
+             f"- Labelled windows left out (within 10 min after a Feed gap > {args.max_gap:g} s): {res['after_gap']}",
              f"- Model: decision tree, max depth {args.max_depth}, actual depth {m.get_depth()}, {m.get_n_leaves()} leaves; "
              f"idle margin {args.margin} min", ""]
     if res["note"]:
@@ -316,6 +339,8 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, default=DATA / "model")
     ap.add_argument("--max-depth", type=int, default=5, help="small trees generalise better and fit the ESP32 easily")
     ap.add_argument("--margin", type=float, default=30, help="minutes before start / after done labelled idle")
+    ap.add_argument("--max-gap", type=float, default=MAX_GAP_S,
+                    help="seconds between windows that count as a Feed gap (the 10 min after one are left out)")
     ap.add_argument("--plot", action="store_true", help="one PNG per labelled cycle, to check labels or read spin start")
     ap.add_argument("--install", action="store_true", help="copy phase_model.h into gateway/src/")
     args = ap.parse_args(argv)
@@ -328,7 +353,7 @@ def main(argv=None) -> int:
     labels_raw = pd.read_csv(args.labels, dtype=str, keep_default_na=False)
     if args.plot:
         print(f"plotted {plot_cycles(feed_raw, labels_raw, args.out / 'cycles', args.margin)} cycles into {args.out / 'cycles'}")
-    res = run(feed_raw, labels_raw, args.max_depth, args.margin)
+    res = run(feed_raw, labels_raw, args.max_depth, args.margin, args.max_gap)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "report.md").write_text(report(res, args), encoding="utf-8")
     header = args.out / "phase_model.h"
