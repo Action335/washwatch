@@ -97,6 +97,31 @@ def test_label_windows_rules():
     assert group[at(s + pd.Timedelta(minutes=5))] == group[at(s - pd.Timedelta(minutes=10))]
 
 
+def test_several_spins_label_the_rinse_between_as_wash():
+    # Washer 1 on 24 Nov: a mid-cycle spin, a quiet rinse, then the final spin.
+    cycles = cycle_times(1)
+    feed = tp.prepare(synth_feed(cycles))
+    s, spin, done = cycles[0]
+    lab = labels_for(cycles)
+    mid0, mid1 = s + pd.Timedelta(minutes=10), s + pd.Timedelta(minutes=15)
+    lab.loc[0, "spin_start"] = f"{mid0:%H:%M}-{mid1:%H:%M}; {spin:%H:%M}"
+    y, _ = tp.label_windows(feed, tp.parse_labels(lab), margin_min=30)
+    at = lambda ts: feed.index[feed["dt"].searchsorted(ts)]  # noqa: E731
+    assert y[at(s + pd.Timedelta(minutes=5))] == tp.WASH
+    assert y[at(s + pd.Timedelta(minutes=12))] == tp.SPIN
+    assert y[at(s + pd.Timedelta(minutes=25))] == tp.WASH  # the rinse between the spins
+    assert y[at(spin + pd.Timedelta(minutes=2))] == tp.SPIN  # the last spin runs to done
+
+
+def test_spin_before_the_last_needs_an_end():
+    cycles = cycle_times(1)
+    lab = labels_for(cycles)
+    s, spin, done = cycles[0]
+    lab.loc[0, "spin_start"] = f"{s + pd.Timedelta(minutes=10):%H:%M}; {spin:%H:%M}"
+    with pytest.raises(ValueError, match="needs an end time"):
+        tp.parse_labels(lab)
+
+
 def test_cycle_without_spin_time_is_not_guessed():
     cycles = cycle_times(1)
     feed = tp.prepare(synth_feed(cycles))

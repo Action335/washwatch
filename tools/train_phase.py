@@ -6,11 +6,15 @@ Inputs
                      date, washer, start, spin_start, done, lid_opened, program, load, notes
                      e.g. 2026-11-23, 1, 14:02, 14:31, 14:43, 14:49, Normal, half,
                      Times are Bangkok local, HH:MM. spin_start may be blank (that cycle's
-                     running windows are then left out rather than guessed).
+                     running windows are then left out rather than guessed). A cycle with more
+                     than one spin lists them all, separated by ";", each "from-to" except the
+                     last, which may run to done: e.g. washer 1 on 24 Nov "11:46-11:55;12:14"
+                     (a mid-cycle spin, a quiet rinse, then the final spin).
 
-Labels per window of that washer: [start, spin_start) wash (soaks included: the cycle is still
-running), [spin_start, done] spin, and --margin minutes before start / after done idle. Windows
-outside every labelled cycle and its margins are unobserved and not used.
+Labels per window of that washer: inside [start, done] spin within a listed spin and wash
+otherwise (soaks and rinses included: the cycle is still running), and --margin minutes before
+start / after done idle. Windows outside every labelled cycle and its margins are unobserved and
+not used.
 
 Features: the window's own std, p2p, vstd, lo, hi plus, over the past 1, 5 and 10 minutes, the
 mean and max of vstd, the mean of lo and hi, and the fraction of windows with vstd >= 6 mg. Only
@@ -80,20 +84,39 @@ def _at(date: str, hhmm, after=None):
     return t
 
 
+def _spins(date: str, text, start, done) -> list:
+    """[(from, to), ...] from a spin_start cell: "HH:MM" or "HH:MM-HH:MM;HH:MM-HH:MM;HH:MM"."""
+    if text is None or (isinstance(text, float) and np.isnan(text)) or str(text).strip() == "":
+        return []
+    parts = [p.strip() for p in str(text).split(";") if p.strip()]
+    out = []
+    for i, part in enumerate(parts):
+        a, _, b = part.partition("-")
+        t0 = _at(date, a, after=start)
+        if b.strip():
+            t1 = _at(date, b, after=t0)
+        elif i == len(parts) - 1:
+            t1 = done
+        else:
+            raise ValueError(f"spin '{part}' in '{text}' needs an end time: only the last spin may run to done")
+        out.append((t0, t1))
+    return out
+
+
 def parse_labels(raw: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for _, r in raw.iterrows():
         if str(r.get("date", "")).strip() in ("", "nan") or str(r.get("start", "")).strip() in ("", "nan"):
             continue
         start = _at(r["date"], r["start"])
-        spin = _at(r["date"], r.get("spin_start"), after=start)
         done = _at(r["date"], r.get("done"), after=start)
         if pd.isna(done):
             continue  # an unfinished row: nothing reliable to label
+        spins = _spins(r["date"], r.get("spin_start"), start, done)
         washer = int(r["washer"])
-        rows.append({"washer": washer, "start": start, "spin_start": spin, "done": done,
-                     "cycle_id": f"{start:%Y-%m-%d_%H%M}_w{washer}"})
-    return pd.DataFrame(rows, columns=["washer", "start", "spin_start", "done", "cycle_id"])
+        rows.append({"washer": washer, "start": start, "spin_start": spins[0][0] if spins else pd.NaT,
+                     "spins": spins, "done": done, "cycle_id": f"{start:%Y-%m-%d_%H%M}_w{washer}"})
+    return pd.DataFrame(rows, columns=["washer", "start", "spin_start", "spins", "done", "cycle_id"])
 
 
 def label_windows(feed: pd.DataFrame, labels: pd.DataFrame, margin_min: float = 30):
@@ -112,11 +135,12 @@ def label_windows(feed: pd.DataFrame, labels: pd.DataFrame, margin_min: float = 
         mine = feed["washer"] == c["washer"]
         running = mine & (t >= c["start"]) & (t <= c["done"])
         group[running] = c["cycle_id"]
-        if pd.isna(c["spin_start"]):
+        if not c["spins"]:
             y[running] = UNKNOWN  # wash or spin unknown: leave it out rather than guess
-        else:
-            y[running & (t < c["spin_start"])] = WASH
-            y[running & (t >= c["spin_start"])] = SPIN
+            continue
+        y[running] = WASH
+        for t0, t1 in c["spins"]:
+            y[running & (t >= t0) & (t <= t1)] = SPIN
     return y, group
 
 
@@ -320,8 +344,8 @@ def plot_cycles(feed_raw, labels_raw, out_dir: Path, margin_min: float) -> int:
         for col in ("vstd", "lo", "hi"):
             ax.plot(sub["dt"], sub[col], lw=0.8, label=col)
         ax.axvspan(c["start"], c["done"], color="0.9", zorder=0, label="cycle")
-        if not pd.isna(c["spin_start"]):
-            ax.axvline(c["spin_start"], color="red", lw=1, label="spin_start")
+        for k, (t0, t1) in enumerate(c["spins"]):
+            ax.axvspan(t0, t1, color="red", alpha=0.12, zorder=0, label="spin" if k == 0 else None)
         ax.set_title(f"{c['cycle_id']}  (mg; shaded = start..done)")
         ax.set_yscale("symlog", linthresh=10)
         ax.legend(loc="upper left", fontsize=8)
