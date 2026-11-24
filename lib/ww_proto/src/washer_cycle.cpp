@@ -1,5 +1,11 @@
 #include "washer_cycle.h"
 
+bool WasherCycle::final_spin_seen() const {
+  if (spin_windows_ < SPIN_MIN_WINDOWS) return false;
+  const uint32_t late_ms = (uint32_t)nominal_min_ * 60000u / 100u * FINAL_SPIN_PCT;
+  return last_spin_ms_ - started_ms_ >= late_ms;
+}
+
 CycleEvent WasherCycle::on_message(const node_msg_t& m, uint32_t now_ms) {
   const bool lid_open = m.flags & FLAG_LID_OPEN;
 
@@ -12,38 +18,55 @@ CycleEvent WasherCycle::on_message(const node_msg_t& m, uint32_t now_ms) {
     return CycleEvent::None;
   }
 
+  if (lid_open) {
+    lid_seen_ = true;
+    last_lid_ms_ = now_ms;
+  }
   const bool moving = m.phase != PHASE_IDLE;
-  // Quiet is measured from the first quiet message we actually received, so a silent
-  // (offline) node never counts as quiet time.
   if (moving) {
+    if (score_ == 0) run_start_ms_ = now_ms;
+    if (score_ < START_WINDOWS) score_++;
+    if (long_score_ < START_NO_LID_WINDOWS) long_score_++;
+  } else {
+    if (score_ > 0) score_--;
+    if (long_score_ > 0) long_score_--;
+  }
+  // Quiet is measured from the first still message we actually received, so a silent (offline)
+  // node never counts as quiet time. A lone spike doesn't end a quiet stretch.
+  if (moving && score_ >= BUMP_WINDOWS) {
     quiet_ = false;
-  } else if (!quiet_) {
+  } else if (!moving && !quiet_) {
     quiet_ = true;
     quiet_since_ms_ = now_ms;
   }
-  // Only sustained motion counts as a washer running: a bump or the washer next door spinning
-  // gives a few moving windows, a real cycle many in a row.
-  if (!moving) {
-    moving_run_ = 0;
-  } else if (moving_run_ == 0) {
-    moving_run_ = 1;
-    run_start_ms_ = now_ms;
-  } else if (moving_run_ < UINT8_MAX) {
-    moving_run_++;
+  // Counted in every state: a spin can come before the start is confirmed.
+  if (m.phase == PHASE_SPIN) {
+    if (spin_windows_ > 0 && now_ms - last_spin_ms_ > SPIN_GAP_MS) spin_windows_ = 0;
+    if (spin_windows_ < UINT16_MAX) spin_windows_++;
+    last_spin_ms_ = now_ms;
   }
-  const bool sustained = moving_run_ >= START_WINDOWS;
+  const bool sustained = score_ >= START_WINDOWS;
+  const uint32_t quiet_ms = quiet_ ? now_ms - quiet_since_ms_ : 0;
 
   switch (state_) {
-    case WasherState::Idle:
-      if (sustained) {
+    case WasherState::Idle: {
+      const bool loaded = lid_seen_ && now_ms - last_lid_ms_ <= LOAD_WINDOW_MS;
+      if (loaded ? sustained : long_score_ >= START_NO_LID_WINDOWS) {
         state_ = WasherState::Running;
-        started_ms_ = run_start_ms_;  // the cycle began at the first moving window
+        started_ms_ = run_start_ms_;  // the cycle began when the motion began
+        spin_windows_ = 0;
         return CycleEvent::Started;
       }
       return CycleEvent::None;
+    }
 
     case WasherState::Running:
-      if (quiet_ && now_ms - quiet_since_ms_ >= DONE_QUIET_MS) {
+      if (lid_open && quiet_ && final_spin_seen()) {
+        // Collected straight after the final spin, before the quiet time ran out (23 Nov 18:53).
+        state_ = WasherState::Idle;
+        return CycleEvent::Collected;
+      }
+      if (quiet_ms >= DONE_QUIET_MS || (final_spin_seen() && quiet_ms >= SPIN_DONE_QUIET_MS)) {
         state_ = WasherState::Done;
         done_ms_ = now_ms;
         reminded_ = false;
@@ -58,6 +81,7 @@ CycleEvent WasherCycle::on_message(const node_msg_t& m, uint32_t now_ms) {
       }
       if (sustained) {
         state_ = WasherState::Running;  // a long soak, not the end; keep the start time
+        spin_windows_ = 0;              // that spin wasn't the final one
         return CycleEvent::None;
       }
       if (!reminded_ && now_ms - done_ms_ >= REMIND_AFTER_MS) {

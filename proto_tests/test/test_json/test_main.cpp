@@ -102,6 +102,7 @@ void test_running_washer_fields() {
   NodeTable t;
   t.ingest(washer(1, 7, PHASE_SPIN, false), 2000);
   WasherCycle c1(45);
+  c1.on_message(washer(1, 6, PHASE_IDLE, true), 0);  // loaded: lid opened just before
   for (uint32_t i = 0; i < START_WINDOWS; i++) c1.on_message(washer(1, 7 + i, PHASE_SPIN, false), 2000 + i * 2000);
   WasherView w[] = {{1, &c1}};
   JsonDocument doc = build(t, w, 1, ENV, 2000 + 5 * 60000);
@@ -169,6 +170,7 @@ static bool read_fixture(std::string& text) {
 void test_shadow_matches_dashboard_fixture() {
   NodeTable t;
   WasherCycle c1(45), c2(45);
+  c1.on_message(washer(1, 6, PHASE_IDLE, true), 0);  // loaded: lid opened just before
   for (uint32_t i = 0; i < START_WINDOWS; i++) {
     node_msg_t m = washer(1, 7 + i, PHASE_SPIN, false);
     t.ingest(m, 2000 + i * 2000);

@@ -5,7 +5,7 @@
 Washer g_washers[WASHER_COUNT] = {
     // Nominal cycle length in minutes, used for minutes left until the learned estimate replaces it.
     // The two washers are different models (both top-loaders; washer 1 is smaller).
-    {1, WasherCycle(45)},  // NOT MEASURED yet: placeholder until washer 1 is recorded
+    {1, WasherCycle(60)},  // Feed data: 23 Nov ~62 min, 24 Nov ~60 min
     {2, WasherCycle(83)},  // measured 7 Nov 2026 (phone): ~83 min real, display said 65
 };
 

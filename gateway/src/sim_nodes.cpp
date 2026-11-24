@@ -28,6 +28,9 @@ static void sim_nodes_task(void*) {
       m.lo_mg = washing ? SIM_WASH_STD_MG / 4 : 1;
       m.hi_mg = washing ? SIM_WASH_STD_MG : 1;
       m.phase = washing ? PHASE_WASH : PHASE_IDLE;
+      // Loading: node 1's lid is open for its first windows, so the gateway takes the motion
+      // as a real start (without a lid opening it would need 15 min of motion).
+      if (id == 1 && seq < 3) m.flags |= FLAG_LID_OPEN;
       handle_node_msg(nullptr, m);
     }
     seq++;

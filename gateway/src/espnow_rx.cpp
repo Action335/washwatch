@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "batch_json.h"
+#include "features.h"
 #include "state.h"
 
 struct RxItem {
@@ -54,6 +55,9 @@ void handle_node_msg(const uint8_t* mac, const node_msg_t& in) {
   bool raw_open = (in.flags & FLAG_LID_OPEN) != 0;
   xSemaphoreTake(g_state_mtx, portMAX_DELAY);
   uint32_t now = millis();
+  // The node's phase still comes from its old std-of-|a| rule, which misses most of a real cycle:
+  // every later use sees the gateway's band rule instead (nodes don't need reflashing).
+  m.phase = phase_from_bands(m.vstd_mg, m.lo_mg);
   // Every later use (node table, shadow, cycle, log) sees the filtered lid, not the raw reed.
   if (Washer* lw = washer_for(m.node_id)) {
     bool open = lw->lid.update(raw_open, now);

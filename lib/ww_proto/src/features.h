@@ -10,6 +10,17 @@ constexpr uint16_t STD_SPIN_MG = 150;  // at or above this = spinning
 
 uint8_t phase_from_std(uint16_t std_mg);
 
+// Gateway-side phase from the axis features, set from the real cycles of 22-24 Nov 2026
+// (std of |a| misses most of a cycle: washer 2 wash std ~19 mg). Still floor: vstd 3-4, lo 1-2.
+// Wash: vstd ~10 (washer 1) / 13-17 (washer 2). Spin: lo 24-57 (washer 2) / 90-180 (washer 1),
+// while wash stays at lo <= 15. Single idle windows still spike to vstd 10-30, so WasherCycle
+// never trusts one window alone.
+constexpr uint16_t MOVE_VSTD_MG = 7;  // vstd at or above this = drum moving (idle washer 2: 10% of windows >= 6, 5% >= 7)
+constexpr uint16_t SPIN_LO_MG = 20;   // 5-15 Hz band RMS at or above this = spinning
+constexpr uint8_t phase_from_bands(uint16_t vstd_mg, uint16_t lo_mg) {
+  return lo_mg >= SPIN_LO_MG ? PHASE_SPIN : vstd_mg >= MOVE_VSTD_MG ? PHASE_WASH : PHASE_IDLE;
+}
+
 class VibrationWindow {
  public:
   void add(float mag_g);
