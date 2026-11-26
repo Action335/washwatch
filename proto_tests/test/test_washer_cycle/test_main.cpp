@@ -262,6 +262,94 @@ void test_imu_fault_neither_starts_nor_finishes() {
   TEST_ASSERT_TRUE(c.state() == WasherState::Idle);
 }
 
+void test_collecting_lid_is_not_loading() {
+  // 25 Nov: collected 12:18 (lid open ~1 min), daytime noise from 12:26 -> false start.
+  WasherCycle c(83);
+  load(c, 0);
+  feed(c, PHASE_WASH, 0, 30 * MIN);
+  feed(c, PHASE_IDLE, 30 * MIN, 30 * MIN + DONE_QUIET_MS + MIN);
+  TEST_ASSERT_TRUE(c.state() == WasherState::Done);
+  const uint32_t t = 60 * MIN;
+  TEST_ASSERT_TRUE(feed(c, PHASE_IDLE, t, t + MIN, true) == CycleEvent::Collected);  // lid held open
+  feed(c, PHASE_IDLE, t + MIN, t + 2 * MIN);                                          // lid closed
+  // Noise of 30 s+ of net motion after collecting is not enough...
+  TEST_ASSERT_TRUE(feed(c, PHASE_WASH, t + 8 * MIN, t + 8 * MIN + 2 * START_WINDOWS * 2000) == CycleEvent::None);
+  TEST_ASSERT_TRUE(c.state() == WasherState::Idle);
+}
+
+void test_collect_and_reload_in_one_opening_starts() {
+  // 22 Nov 14:41: one 100 s lid opening took the laundry out and put the next load in.
+  WasherCycle c(83);
+  load(c, 0);
+  feed(c, PHASE_WASH, 0, 30 * MIN);
+  feed(c, PHASE_IDLE, 30 * MIN, 30 * MIN + DONE_QUIET_MS + MIN);
+  const uint32_t t = 60 * MIN;
+  TEST_ASSERT_TRUE(feed(c, PHASE_IDLE, t, t + 2 * MIN, true) == CycleEvent::Collected);
+  TEST_ASSERT_TRUE(feed(c, PHASE_WASH, t + 2 * MIN, t + 2 * MIN + START_AFTER_COLLECT_WINDOWS * 2000 + 2000) ==
+                   CycleEvent::Started);
+}
+
+void test_fresh_lid_after_collecting_is_loading() {
+  WasherCycle c(83);
+  load(c, 0);
+  feed(c, PHASE_WASH, 0, 30 * MIN);
+  feed(c, PHASE_IDLE, 30 * MIN, 30 * MIN + DONE_QUIET_MS + MIN);
+  const uint32_t t = 60 * MIN;
+  feed(c, PHASE_IDLE, t, t + MIN, true);       // collect
+  feed(c, PHASE_IDLE, t + MIN, t + 2 * MIN);   // close
+  feed(c, PHASE_IDLE, t + 5 * MIN, t + 6 * MIN, true);  // the next person loads
+  TEST_ASSERT_TRUE(feed(c, PHASE_WASH, t + 7 * MIN, t + 8 * MIN) == CycleEvent::Started);
+}
+
+void test_washer1_slow_fill_still_starts() {
+  // 25 Nov 23:37 lid closed, little vibration while filling, start score full ~10 min later.
+  WasherCycle c(60);
+  feed(c, PHASE_IDLE, 0, 4 * MIN, true);
+  const uint32_t t = 4 * MIN + 10 * MIN + 10000;
+  feed(c, PHASE_IDLE, 4 * MIN, t);
+  TEST_ASSERT_TRUE(feed(c, PHASE_WASH, t - START_WINDOWS * 2000 + 2000, t + 2 * MIN) == CycleEvent::Started);
+}
+
+void test_no_resume_long_after_done() {
+  // 25 Nov: a fallback DONE at 12:57 was reopened by noise at 13:55, then DONE again.
+  WasherCycle c(83);
+  load(c, 0);
+  const uint32_t t = 20 * MIN + DONE_QUIET_MS + MIN;
+  feed(c, PHASE_WASH, 0, 20 * MIN);
+  feed(c, PHASE_IDLE, 20 * MIN, t);
+  TEST_ASSERT_TRUE(c.state() == WasherState::Done);
+  const uint32_t late = t + RESUME_WITHIN_MS + MIN;
+  feed(c, PHASE_IDLE, t, late);
+  feed(c, PHASE_WASH, late, late + 2 * MIN);
+  TEST_ASSERT_TRUE(c.state() == WasherState::Done);
+  TEST_ASSERT_TRUE(feed(c, PHASE_IDLE, late + 2 * MIN, late + 2 * MIN + DONE_QUIET_MS + MIN) != CycleEvent::Done);
+}
+
+void test_no_resume_after_final_spin_done() {
+  // The neighbour's spin shakes this washer too (25 Nov 20:19): a cycle that ended on its own
+  // final spin stays done.
+  WasherCycle c(60);
+  load(c, 0);
+  feed(c, PHASE_WASH, 0, 48 * MIN);
+  feed(c, PHASE_SPIN, 48 * MIN, 55 * MIN);
+  TEST_ASSERT_TRUE(feed(c, PHASE_IDLE, 55 * MIN, 58 * MIN) == CycleEvent::Done);
+  feed(c, PHASE_SPIN, 60 * MIN, 66 * MIN);
+  TEST_ASSERT_TRUE(c.state() == WasherState::Done);
+}
+
+void test_collect_right_after_spin_needs_new_motion() {
+  // The finished cycle's motion score must not start the next one: collected 1 min after the
+  // final spin, then only a short bump.
+  WasherCycle c(60);
+  load(c, 0);
+  feed(c, PHASE_WASH, 0, 48 * MIN);
+  feed(c, PHASE_SPIN, 48 * MIN, 55 * MIN);
+  feed(c, PHASE_IDLE, 55 * MIN, 56 * MIN);
+  TEST_ASSERT_TRUE(feed(c, PHASE_IDLE, 56 * MIN, 57 * MIN, true) == CycleEvent::Collected);
+  TEST_ASSERT_TRUE(feed(c, PHASE_WASH, 57 * MIN, 57 * MIN + 2 * START_WINDOWS * 2000) == CycleEvent::None);
+  TEST_ASSERT_TRUE(c.state() == WasherState::Idle);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_starts_idle);
@@ -287,5 +375,12 @@ int main() {
   RUN_TEST(test_lid_right_after_final_spin_collects);
   RUN_TEST(test_short_spin_burst_is_not_final);
   RUN_TEST(test_imu_fault_neither_starts_nor_finishes);
+  RUN_TEST(test_collecting_lid_is_not_loading);
+  RUN_TEST(test_fresh_lid_after_collecting_is_loading);
+  RUN_TEST(test_collect_and_reload_in_one_opening_starts);
+  RUN_TEST(test_collect_right_after_spin_needs_new_motion);
+  RUN_TEST(test_washer1_slow_fill_still_starts);
+  RUN_TEST(test_no_resume_long_after_done);
+  RUN_TEST(test_no_resume_after_final_spin_done);
   return UNITY_END();
 }

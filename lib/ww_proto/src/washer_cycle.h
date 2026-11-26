@@ -27,12 +27,23 @@ constexpr uint32_t REMIND_AFTER_MS = 15 * 60 * 1000;  // done and still not coll
 // a start needs START_NO_LID_WINDOWS (15 min, a second score with that cap) instead. Replayed
 // false starts without it: 24 Nov 12:52 something shook both idle washers for minutes, and on
 // 23 Nov 20:44 washer 2 picked up washer 1's spin next to it (spins last up to ~9 min). The
-// window is short because collecting also opens the lid (24 Nov: collected 12:36, false start
-// 12:52); real loads opened the lid 0-9 min before the start. A reed that misses the loading
-// still lets a cycle start, just later.
+// The lid opening that collects the laundry may also reload it (22 Nov 14:41, 100 s) or not
+// (25 Nov 12:18, then a false start at 12:26 on daytime noise that only reached 30 s of net
+// motion); its length doesn't tell (collect-only openings took 10-115 s). So after a collecting
+// opening a start needs START_AFTER_COLLECT_WINDOWS (3 min of net motion; a real wash gets there
+// in ~3 min, idle noise peaked at ~50 windows over 22-26 Nov). A fresh opening needs only
+// START_WINDOWS. Washer 1 fills for up to ~10 min with hardly any vibration before it washes
+// (25 Nov: lid closed 23:37:22, start score full at 23:47:30), so the window is 15 min. A reed
+// that misses the loading still lets a cycle start, just later.
 constexpr uint8_t START_WINDOWS = 15;
+constexpr uint16_t START_AFTER_COLLECT_WINDOWS = 90;
 constexpr uint16_t START_NO_LID_WINDOWS = 450;
-constexpr uint32_t LOAD_WINDOW_MS = 10 * 60 * 1000;
+constexpr uint32_t LOAD_WINDOW_MS = 15 * 60 * 1000;
+// DONE -> RUNNING again (a soak longer than DONE_QUIET_MS) only when DONE came from the quiet
+// fallback, not from a final spin, and only within RESUME_WITHIN_MS of it. Otherwise noise and
+// the neighbour's spin, which shakes this washer too (25 Nov 20:19), reopened a finished cycle
+// again and again (25 Nov: DONE at 12:57, 14:31, 18:47 and 21:45 for one false start).
+constexpr uint32_t RESUME_WITHIN_MS = 20 * 60 * 1000;
 constexpr uint8_t BUMP_WINDOWS = 3;
 
 enum class WasherState : uint8_t { Idle, Running, Done };
@@ -51,6 +62,7 @@ class WasherCycle {
 
  private:
   bool final_spin_seen() const;
+  CycleEvent collect();
 
   uint16_t nominal_min_;
   WasherState state_ = WasherState::Idle;
@@ -62,6 +74,9 @@ class WasherCycle {
   uint16_t long_score_ = 0;     // the same, capped at START_NO_LID_WINDOWS
   bool lid_seen_ = false;      // the lid has opened since boot
   uint32_t last_lid_ms_ = 0;   // when it was last seen open
+  bool lid_was_open_ = false;  // the lid was open in the previous message
+  bool collect_lid_ = false;   // the latest lid opening collected the laundry
+  bool done_by_spin_ = false;  // the last DONE followed a final spin
   uint32_t run_start_ms_ = 0;  // when the score last rose from 0
   uint16_t spin_windows_ = 0;  // spin windows in the latest spin (stops counting at 65535)
   uint32_t last_spin_ms_ = 0;
