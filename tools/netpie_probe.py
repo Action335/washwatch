@@ -25,7 +25,7 @@ import ssl
 import paho.mqtt.client as mqtt
 
 BROKER = "mqtt.netpie.io"
-TLS_PORT = 1884
+TLS_PORT = 8883  # was 1884 until NETPIE closed it in late Nov 2026
 TOPICS = ["@shadow/batch/update", "@shadow/data/update"]
 
 replies: "queue.Queue[tuple[str, str]]" = queue.Queue()

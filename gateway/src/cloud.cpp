@@ -18,7 +18,7 @@
 #include "wifi_retry.h"
 
 constexpr const char* MQTT_HOST = "mqtt.netpie.io";
-constexpr uint16_t MQTT_PORT = 1884;  // MQTT over TLS (E5); 1883 is plain
+constexpr uint16_t MQTT_PORT = 8883;  // MQTT over TLS (E5); 1883 is plain. NETPIE closed 1884 by 5 Dec 2026
 constexpr const char* SHADOW_TOPIC = "@shadow/data/update";
 // Batch topic and reply topic confirmed by tools/netpie_probe.py on 26 Oct 2026 (README "NETPIE facts").
 constexpr const char* BATCH_TOPIC = "@shadow/batch/update";
@@ -92,7 +92,7 @@ static void ensure_wifi(uint32_t now, uint32_t& last_wifi_try) {
   WiFi.begin(WIFI_NET_SSID, WIFI_NET_PASS, ch);
 }
 
-// NETPIE's CA is private and unpublished, so the chain isn't checked; instead the server
+// NETPIE's old CA was private and unpublished, so the chain isn't checked; instead the server
 // certificate must match one of the pinned fingerprints (certs.h), and its name the host.
 static bool open_pinned_tls() {
   net.stop();
@@ -182,7 +182,7 @@ static void upload_log() {
 static void publish_shadow() {
   WasherView views[WASHER_COUNT];
   xSemaphoreTake(g_state_mtx, portMAX_DELAY);
-  for (size_t i = 0; i < WASHER_COUNT; i++) views[i] = {g_washers[i].node_id, &g_washers[i].cycle};
+  for (size_t i = 0; i < WASHER_COUNT; i++) views[i] = {g_washers[i].node_id, &g_washers[i].cycle, &g_washers[i].ai};
   // Read the time under the lock, so no node can be stored "after" it.
   uint32_t now = millis();
   LogStats log = {(uint32_t)g_log.size(), g_log.dropped(), uploader.rejected()};

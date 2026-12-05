@@ -17,7 +17,7 @@
 - **Task report (E1):** gateway and node print each task's priority and free stack, plus free heap, on the serial monitor 10 s after boot and every 5 min (`lib/ww_rtos/src/task_report.h`, run from `loop()`).
 - **Per washer:** the two washers are different top-loader models. `gateway/src/state.cpp` holds each one's nominal cycle length (washer 2: 83 min, measured 7 Nov 2026; washer 1: 45, not measured yet) and `gateway/src/control.cpp` scales each dial (0–60 and 0–90 min). A node whose reed module reads the other way round is built with `-DLID_OPEN_LEVEL=LOW`. The gateway only accepts a new lid reading once it has held for 2 s (`LidFilter`, `lib/ww_proto/src/lid_filter.h`): a reed at the edge of its magnet's reach chatters, and a spinning drum shakes the lid. The serial `rx` line prints both (`lid=0 (raw 1)`).
 - **Not yet done:** the phase is a threshold rule (`STD_WASH_MG`, `STD_SPIN_MG` in `features.h`) and minutes left is a nominal cycle length (`state.cpp`). Both are uncalibrated until real cycles are recorded; the trained classifier (E7) replaces the rule.
-- **Cloud security (E5):** MQTT runs over TLS on port 1884 and the gateway only sends its NETPIE credentials after the server certificate matches one of the two pinned fingerprints (`gateway/src/certs.h`, see "NETPIE facts"). Discord webhooks are verified against Google Trust Services roots (GTS Root R1/R4, valid until 2036). No secrets are in the repository.
+- **Cloud security (E5):** MQTT runs over TLS on port 8883 (NETPIE closed the old TLS port 1884 in late Nov 2026) and the gateway only sends its NETPIE credentials after the server certificate matches a pinned fingerprint (`gateway/src/certs.h`, see "NETPIE facts"). Discord webhooks are verified against Google Trust Services roots (GTS Root R1/R4, valid until 2036). No secrets are in the repository.
 
 ## Setup
 1. Install PlatformIO (VS Code extension or `pip install platformio`) and a host gcc for the PC tests (Windows: `winget install BrechtSanders.WinLibs.POSIX.UCRT`, then put its `mingw64/bin` on PATH).
@@ -36,7 +36,7 @@ pio run -d node -e logger -t upload -t monitor    # raw vibration logger (see "R
 
 ## NETPIE facts
 Checked 26 Oct 2026 from the PC (openssl + `tools/netpie_probe.py`'s TLS check):
-- MQTT over TLS is **port 1884** (1883 is plain).
+- MQTT over TLS is **port 8883** (1883 is plain). It was 1884 with a private-CA certificate until late Nov 2026; now 8883 serves a public *.netpie.io certificate.
 - `mqtt.netpie.io` (203.150.88.229) is two brokers behind one address, each with its own certificate, both issued by NETPIE's **private** CA "NEXPIE Device Broker" (not published, not sent by the server), both valid until 12 Sep 2036:
   - `2D:56:F9:F3:AA:B9:63:9E:A9:A4:B6:4B:B1:DC:20:99:32:13:BC:0A:8A:7D:A9:9F:44:FC:FE:86:37:F0:9E:A8`
   - `91:D7:1A:00:54:40:C3:DC:95:2D:7D:5D:BB:B2:B6:94:35:F9:3F:7D:47:4E:83:AA:2C:81:B1:64:75:59:C7:46`

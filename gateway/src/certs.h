@@ -1,12 +1,14 @@
 // TLS trust for the gateway's two cloud connections (E5). Public data: safe to commit.
 #pragma once
 
-// NETPIE MQTT (mqtt.netpie.io:1884): two brokers behind one address, each with its own certificate
-// from NETPIE's private, unpublished "NEXPIE Device Broker" CA. So the gateway pins the two server
-// certificates by SHA-256 (seen 26 Oct 2026; both valid until 12 Sep 2036). Same certificates as
-// tools/netpie_server_certs.pem. If NETPIE adds or rotates a broker, add its fingerprint here
-// after checking it with: openssl s_client -connect mqtt.netpie.io:1884 | openssl x509 -fingerprint -sha256
+// NETPIE MQTT over TLS, pinned by server certificate SHA-256. Until late Nov 2026 TLS was port 1884,
+// two brokers each with a certificate from NETPIE's private "NEXPIE Device Broker" CA (the last two
+// entries, tools/netpie_server_certs.pem). By 5 Dec 2026 port 1884 was closed and TLS moved to 8883,
+// where both brokers serve one public wildcard certificate (*.netpie.io, SSL2BUY EMEA RSA DV CA,
+// valid 14 Sep 2026 - 31 Mar 2027): the first entry. When NETPIE renews it, add the new fingerprint
+// after checking it with: openssl s_client -connect mqtt.netpie.io:8883 | openssl x509 -fingerprint -sha256
 static const char* const NETPIE_FINGERPRINTS[] = {
+    "96:BD:99:87:B4:D9:22:CF:F9:67:55:79:BB:DC:E9:D1:0A:18:4D:3B:69:1A:14:62:82:23:FB:63:2D:53:A4:27",
     "2D:56:F9:F3:AA:B9:63:9E:A9:A4:B6:4B:B1:DC:20:99:32:13:BC:0A:8A:7D:A9:9F:44:FC:FE:86:37:F0:9E:A8",
     "91:D7:1A:00:54:40:C3:DC:95:2D:7D:5D:BB:B2:B6:94:35:F9:3F:7D:47:4E:83:AA:2C:81:B1:64:75:59:C7:46",
 };
