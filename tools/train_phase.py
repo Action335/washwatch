@@ -27,11 +27,11 @@ training and testing. A gap is two consecutive windows of one washer more than -
 apart (idle logging is one window per 30 s, so the default 120 s does not flag normal idle data).
 
 Model: a decision tree (exported to C if/else, no library, for the ESP32 gateway: E7). It is
-tested on whole cycles it did not train on (GroupKFold by cycle) and compared with the firmware's
-current threshold rule on the same windows.
+tested on whole cycles it did not train on (GroupKFold by cycle) and compared with the gateway's
+current per-window band rule (phase_from_bands in lib/ww_proto/src/features.h) on the same windows.
 
 Outputs in data/model/: report.md, phase_model.h, and with --plot one PNG per labelled cycle.
---install also copies phase_model.h to gateway/src/.
+--install also copies phase_model.h to lib/ww_proto/src/, where the gateway's PhaseAI uses it.
 
     uv run --no-project --with pandas --with scikit-learn --with matplotlib python -I tools/train_phase.py [--plot] [--install]
 """
@@ -174,16 +174,17 @@ def after_gap(feed: pd.DataFrame, max_gap_s: float = MAX_GAP_S) -> pd.Series:
 
 
 def firmware_rule_thresholds() -> tuple[float, float]:
-    """STD_WASH_MG and STD_SPIN_MG from the firmware, so the baseline is the rule actually flashed."""
+    """MOVE_VSTD_MG and SPIN_LO_MG from the firmware, so the baseline is the rule the gateway runs."""
     text = (ROOT / "lib" / "ww_proto" / "src" / "features.h").read_text(encoding="utf-8")
-    wash = float(re.search(r"STD_WASH_MG\s*=\s*(\d+)", text).group(1))
-    spin = float(re.search(r"STD_SPIN_MG\s*=\s*(\d+)", text).group(1))
-    return wash, spin
+    move = float(re.search(r"MOVE_VSTD_MG\s*=\s*(\d+)", text).group(1))
+    spin = float(re.search(r"SPIN_LO_MG\s*=\s*(\d+)", text).group(1))
+    return move, spin
 
 
 def rule_baseline(df: pd.DataFrame) -> np.ndarray:
-    wash, spin = firmware_rule_thresholds()
-    return np.where(df["std"] >= spin, SPIN, np.where(df["std"] >= wash, WASH, IDLE))
+    """phase_from_bands(): spin if lo >= SPIN_LO_MG, else wash if vstd >= MOVE_VSTD_MG, else idle."""
+    move, spin = firmware_rule_thresholds()
+    return np.where(df["lo"] >= spin, SPIN, np.where(df["vstd"] >= move, WASH, IDLE))
 
 
 # --- model --------------------------------------------------------------------------------------
@@ -319,11 +320,11 @@ def report(res: dict, args) -> str:
         cv, base = res["cv"], res["baseline"]
         lines += ["## Tested on unseen cycles (GroupKFold by cycle)", "",
                   f"**Accuracy {cv['accuracy']:.3f}, macro F1 {cv['macro_f1']:.3f}** "
-                  f"vs the firmware threshold rule on the same windows: accuracy {base['accuracy']:.3f}, "
+                  f"vs the gateway's band rule on the same windows: accuracy {base['accuracy']:.3f}, "
                   f"macro F1 {base['macro_f1']:.3f}.", "", _metrics_table(cv), "",
                   "Per cycle (accuracy when that cycle was held out): " + ", ".join(
                       f"{c} {a:.2f}" for c, a in res["per_cycle"].items()) + "", "",
-                  "## Firmware threshold rule (baseline)", "", _metrics_table(base), ""]
+                  "## Gateway band rule (baseline)", "", _metrics_table(base), ""]
     lines += ["## Feature importance", "", "| feature | importance |", "|---|---|"]
     lines += [f"| {n} | {v:.3f} |" for n, v in imp if v > 0]
     lines += ["", "## Tree", "", "```", export_text(m, feature_names=FEATURES, decimals=2), "```"]
@@ -366,7 +367,7 @@ def main(argv=None) -> int:
     ap.add_argument("--max-gap", type=float, default=MAX_GAP_S,
                     help="seconds between windows that count as a Feed gap (the 10 min after one are left out)")
     ap.add_argument("--plot", action="store_true", help="one PNG per labelled cycle, to check labels or read spin start")
-    ap.add_argument("--install", action="store_true", help="copy phase_model.h into gateway/src/")
+    ap.add_argument("--install", action="store_true", help="copy phase_model.h into lib/ww_proto/src/")
     args = ap.parse_args(argv)
 
     if not args.labels.exists():
@@ -384,13 +385,13 @@ def main(argv=None) -> int:
     header.write_text(export_c(res["model"], FEATURES), encoding="utf-8")
     if res["cv"]:
         print(f"{res['n_cycles']} cycles: accuracy {res['cv']['accuracy']:.3f} on unseen cycles "
-              f"(threshold rule {res['baseline']['accuracy']:.3f})")
+              f"(band rule {res['baseline']['accuracy']:.3f})")
     else:
         print(res["note"])
     print(f"report: {args.out / 'report.md'}  model: {header}")
     if args.install:
-        shutil.copy(header, ROOT / "gateway" / "src" / "phase_model.h")
-        print("installed gateway/src/phase_model.h")
+        shutil.copy(header, ROOT / "lib" / "ww_proto" / "src" / "phase_model.h")
+        print("installed lib/ww_proto/src/phase_model.h")
     return 0
 
 

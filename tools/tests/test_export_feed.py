@@ -98,3 +98,42 @@ def test_merge_newer_value_wins_for_the_same_window(tmp_path):
     with out.open(newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     assert len(rows) == 1 and rows[0]["hi"] == "2"
+
+
+def _resp(key, ts, v):
+    return {"queries": [{"results": [{"tags": {"attr": [key]}, "values": [[ts, v]]}]}]}
+
+
+def test_fetch_retries_a_chunk_that_dies_mid_read():
+    import http.client
+    calls = []
+
+    def post(cid, tok, a, b):
+        calls.append(a)
+        if len(calls) == 1:
+            raise http.client.IncompleteRead(b"x" * 10, 5)
+        return _resp("w1_std", a, 3)
+
+    points, failed = ef.fetch("id", "tok", 0, ef.CHUNK_MS - 1, post=post, sleep=lambda s: None)
+    assert failed == [] and calls == [0, 0]
+    assert points == {"w1_std": [(0, 3)]}
+
+
+def test_fetch_keeps_good_chunks_when_one_keeps_failing():
+    def post(cid, tok, a, b):
+        if a == 0:
+            raise TimeoutError("handshake timed out")
+        return _resp("w2_lid", a, 1)
+
+    points, failed = ef.fetch("id", "tok", 0, 2 * ef.CHUNK_MS - 1, post=post, sleep=lambda s: None)
+    assert [f[0] for f in failed] == [0] and "TimeoutError" in failed[0][2]
+    assert points == {"w2_lid": [(ef.CHUNK_MS, 1)]}
+
+
+def test_partial_run_saves_what_it_got_and_logs_partial(tmp_path, monkeypatch):
+    monkeypatch.setattr(ef, "credentials", lambda env: ("id", "tok"))
+    monkeypatch.setattr(ef, "fetch", lambda *a, **k: ({"w1_std": [(1000, 3)]}, [(0, 1, "TimeoutError: x")]))
+    log, out = tmp_path / "log.txt", tmp_path / "f.csv"
+    assert ef.main(["--out", str(out), "--log", str(log)]) == 1
+    assert "PARTIAL: 1 chunk(s) failed" in log.read_text(encoding="utf-8")
+    assert out.exists()

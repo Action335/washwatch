@@ -15,6 +15,7 @@ environment too, so a shell opened before they were set still works). They only 
 """
 import argparse
 import csv
+import http.client
 import json
 import os
 import sys
@@ -30,7 +31,11 @@ KEYS = [f"w{w}_{f}" for w in WASHERS for f in FIELDS]
 COLUMNS = ["time", "ts_ms", "washer"] + FIELDS
 CRED_VARS = ("NETPIE_CLIENT_ID", "NETPIE_TOKEN")
 BANGKOK = timezone(timedelta(hours=7))
-CHUNK_MS = 6 * 3600 * 1000  # full-rate logging is ~10,800 points per key in 6 h
+# One query per hour (~0.4 MB at full rate). 6 h chunks (~2.3 MB) kept dying mid-read
+# (IncompleteRead) on the NETPIE response, which failed the whole run.
+CHUNK_MS = 1 * 3600 * 1000
+ATTEMPTS = 4  # per chunk; waits 2, 4, 8 s between tries
+RETRYABLE = (OSError, http.client.HTTPException, ValueError)  # URLError/timeouts/IncompleteRead/bad JSON
 DEFAULT_OUT = Path(__file__).resolve().parents[1] / "data" / "feed_all.csv"
 
 
@@ -92,18 +97,39 @@ def parse(resp: dict) -> dict:
     return out
 
 
-def fetch(client_id: str, token: str, start_ms: int, end_ms: int) -> dict:
-    points = {}
+def post_query(client_id: str, token: str, start_ms: int, end_ms: int) -> dict:
+    body = json.dumps(query_body(client_id, KEYS, start_ms, end_ms)).encode()
+    req = urllib.request.Request(QUERY_URL, data=body, method="POST", headers={
+        "Authorization": f"Device {client_id}:{token}",
+        "Content-Type": "application/json",
+    })
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return json.loads(resp.read())
+
+
+def fetch(client_id: str, token: str, start_ms: int, end_ms: int,
+          post=post_query, sleep=time.sleep) -> tuple[dict, list]:
+    """Fetches chunk by chunk, retrying each one. Returns (points, failed chunks as (from, to, error)).
+
+    A chunk that still fails after ATTEMPTS tries is skipped, so one bad hour never throws away
+    the rest of the run; the next run fetches it again (the window overlaps by days).
+    """
+    points, failed = {}, []
     for a, b in chunks(start_ms, end_ms, CHUNK_MS):
-        body = json.dumps(query_body(client_id, KEYS, a, b)).encode()
-        req = urllib.request.Request(QUERY_URL, data=body, method="POST", headers={
-            "Authorization": f"Device {client_id}:{token}",
-            "Content-Type": "application/json",
-        })
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            for k, v in parse(json.load(resp)).items():
+        for attempt in range(ATTEMPTS):
+            try:
+                resp = post(client_id, token, a, b)
+                break
+            except RETRYABLE as e:
+                if attempt == ATTEMPTS - 1:
+                    failed.append((a, b, f"{type(e).__name__}: {e}"))
+                    resp = None
+                else:
+                    sleep(2 ** (attempt + 1))
+        if resp is not None:
+            for k, v in parse(resp).items():
                 points.setdefault(k, []).extend(v)
-    return points
+    return points, failed
 
 
 def to_rows(points: dict) -> list[dict]:
@@ -166,10 +192,15 @@ def main(argv=None) -> None:
         client_id, token = credentials(os.environ)
         end = int(time.time() * 1000)
         start = end - int(args.days * 86400 * 1000)
-        rows = to_rows(fetch(client_id, token, start, end))
+        points, failed = fetch(client_id, token, start, end)
+        rows = to_rows(points)
         added, total = merge_into(args.out, rows)
         line = f"{stamp} ok: fetched {len(rows)} windows, {added} new, {total} in {args.out.name}"
         code = 0
+        if failed:
+            spans = ", ".join(datetime.fromtimestamp(a / 1000, BANGKOK).strftime("%m-%d %H:%M") for a, _, _ in failed)
+            line = f"{stamp} PARTIAL: {len(failed)} chunk(s) failed ({spans}; last error {failed[-1][2]}); " + line.split(": ", 1)[1]
+            code = 1
     except (Exception, SystemExit) as e:  # the log is the only place a scheduled run can report
         line = f"{stamp} FAILED: {type(e).__name__}: {e}"
         code = 1

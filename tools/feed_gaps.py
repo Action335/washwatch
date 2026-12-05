@@ -52,7 +52,10 @@ def main():
     cid, tok = ef.credentials(os.environ)
     now = int(time.time() * 1000)
     start = now - int(a.hours * 3600 * 1000)
-    rows = ef.to_rows(ef.fetch(cid, tok, start, now))
+    points, failed = ef.fetch(cid, tok, start, now)
+    if failed:
+        print(f"warning: {len(failed)} Feed chunk(s) failed, gaps there are fetch errors")
+    rows = ef.to_rows(points)
     ts = sorted({int(r["ts_ms"]) for r in rows if str(r["washer"]) == "2"})
 
     s = shadow(cid, tok)
