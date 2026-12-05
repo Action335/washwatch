@@ -6,6 +6,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_system.h>
+#include <freertos/event_groups.h>
 #include <time.h>
 
 #include "batch_json.h"
@@ -49,6 +50,22 @@ static uint32_t wifi_drops = 0;
 static uint32_t mqtt_drops = 0;
 static uint32_t off_ms = 0;  // time without MQTT since the first connect
 static bool ever_connected = false;
+
+// notify_task <-> cloud_task handshake for a Discord post (see cloud_pause in cloud.h).
+static EventGroupHandle_t cloud_events = nullptr;
+constexpr EventBits_t TLS_REQUEST = BIT0;  // set by notify_task: please close MQTT
+constexpr EventBits_t CLOUD_PAUSED = BIT1;  // set by cloud_task: MQTT is closed, the RAM is free
+
+bool cloud_pause(uint32_t timeout_ms) {
+  if (cloud_events == nullptr) return false;
+  xEventGroupSetBits(cloud_events, TLS_REQUEST);
+  EventBits_t b = xEventGroupWaitBits(cloud_events, CLOUD_PAUSED, pdFALSE, pdTRUE, pdMS_TO_TICKS(timeout_ms));
+  return (b & CLOUD_PAUSED) != 0;
+}
+
+void cloud_resume() {
+  if (cloud_events != nullptr) xEventGroupClearBits(cloud_events, TLS_REQUEST);
+}
 static int last_rc = 0;
 
 static const char* reset_name(esp_reset_reason_t r) {
@@ -215,6 +232,21 @@ static void cloud_task(void*) {
       first_try = false;
     }
     ensure_wifi(now, last_wifi_try);
+    if (xEventGroupGetBits(cloud_events) & TLS_REQUEST) {
+      // notify_task needs the RAM for its Discord TLS handshake: close MQTT until it is done.
+      if (mqtt.connected()) {
+        mqtt.disconnect();
+        uploader.on_disconnect();  // an in-flight batch's ack can't arrive now: resend later
+      }
+      net.stop();
+      was_connected = false;
+      last_loop = now;                  // a pause is not offline time
+      last_try = now - RECONNECT_MS;    // reconnect as soon as it ends
+      xEventGroupSetBits(cloud_events, CLOUD_PAUSED);
+      vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
+      continue;
+    }
+    xEventGroupClearBits(cloud_events, CLOUD_PAUSED);
     bool connected = ensure_connected(now, last_try);
     if (was_connected && !connected) {
       uploader.on_disconnect();  // its ack can't arrive now: resend later
@@ -239,6 +271,7 @@ static void cloud_task(void*) {
 
 void cloud_start() {
   configTime(7 * 3600, 0, "pool.ntp.org");
+  cloud_events = xEventGroupCreate();
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(on_mqtt_message);
   mqtt.setBufferSize(BATCH_MAX_BYTES + 64);  // the batch is the largest message; + MQTT header and topic
