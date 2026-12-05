@@ -144,6 +144,31 @@ void test_imu_fault_hides_vibration() {
   TEST_ASSERT_TRUE(w1["imu_fault"].as<bool>());
 }
 
+// The E7 classifier's phase: given only when the gateway passes its PhaseAI, null until the first
+// window and while the IMU is faulty.
+void test_ai_phase() {
+  NodeTable t;
+  t.ingest(washer(1, 1, PHASE_SPIN, false), 0);
+  node_msg_t bad = washer(2, 1, PHASE_IDLE, false);
+  bad.flags |= FLAG_IMU_FAULT;
+  t.ingest(bad, 0);
+  WasherCycle c1(45), c2(45), c3(45);
+  PhaseAI a1, a2, a3;
+  node_msg_t still = washer(1, 1, PHASE_IDLE, false);
+  still.vstd_mg = 3;
+  a1.on_window(still, 0, 0);
+  a2.on_window(still, 0, 0);
+  WasherView w[] = {{1, &c1, &a1}, {2, &c2, &a2}, {3, &c3, &a3}};
+  JsonDocument doc = build(t, w, 3, ENV, 0);
+  TEST_ASSERT_EQUAL_STRING("idle", doc["data"]["washers"]["1"]["ai_phase"]);
+  TEST_ASSERT_EQUAL_STRING("spin", doc["data"]["washers"]["1"]["phase"]);  // the band rule stays as phase
+  TEST_ASSERT_TRUE(doc["data"]["washers"]["2"]["ai_phase"].isNull());     // IMU fault
+  TEST_ASSERT_FALSE(doc["data"]["washers"]["3"]["ai_phase"].is<JsonVariant>());  // never heard: state only
+  WasherView plain[] = {{1, &c1}};
+  JsonDocument doc2 = build(t, plain, 1, ENV, 0);
+  TEST_ASSERT_FALSE(doc2["data"]["washers"]["1"]["ai_phase"].is<JsonVariant>());
+}
+
 // dashboard/shadow_sample.json, found from this file's path (PlatformIO doesn't fix the working
 // directory of native tests); falls back to a path relative to proto_tests/.
 static bool read_fixture(std::string& text) {
@@ -204,6 +229,7 @@ int main() {
   RUN_TEST(test_running_washer_fields);
   RUN_TEST(test_unheard_washer_shows_state_only);
   RUN_TEST(test_imu_fault_hides_vibration);
+  RUN_TEST(test_ai_phase);
   RUN_TEST(test_shadow_matches_dashboard_fixture);
   RUN_TEST(test_too_small_buffer_returns_zero);
   return UNITY_END();

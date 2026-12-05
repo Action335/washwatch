@@ -54,7 +54,7 @@ class WasherCycle {
   // nominal_min: the washer's usual cycle length, for minutes left and for telling the final
   // spin from a mid-cycle one.
   explicit WasherCycle(uint16_t nominal_min) : nominal_min_(nominal_min) {}
-  // Uses m.phase: the gateway sets it with phase_from_bands() before calling.
+  // Uses m.phase: the gateway sets it with phase_gate(phase_from_bands(), PhaseAI) before calling.
   CycleEvent on_message(const node_msg_t& m, uint32_t now_ms);
   WasherState state() const { return state_; }
   // 0 unless running; while running it counts down but stays at least 1.

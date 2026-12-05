@@ -84,6 +84,10 @@ size_t build_shadow_update(const NodeTable& t, const WasherView* washers, size_t
       w["std_mg"] = m.std_mg;
       w["p2p_mg"] = m.p2p_mg;
     }
+    if (v.ai != nullptr) {
+      if (imu_fault || !v.ai->has_phase()) w["ai_phase"] = nullptr;
+      else w["ai_phase"] = phase_name(v.ai->phase());
+    }
     w["imu_fault"] = imu_fault;
     w["lid_open"] = (bool)(m.flags & FLAG_LID_OPEN);
     w["seq"] = m.seq;

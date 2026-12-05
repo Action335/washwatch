@@ -51,6 +51,7 @@ static const char* name(Ingest r) {
 
 void handle_node_msg(const uint8_t* mac, const node_msg_t& in) {
   CycleEvent ev = CycleEvent::None;
+  int ai = -1;  // the classifier's phase for this window; -1 = not classified (duplicate, rejected, unknown node)
   node_msg_t m = in;
   bool raw_open = (in.flags & FLAG_LID_OPEN) != 0;
   xSemaphoreTake(g_state_mtx, portMAX_DELAY);
@@ -69,6 +70,10 @@ void handle_node_msg(const uint8_t* mac, const node_msg_t& in) {
   // Only new messages drive the cycle and the log; a duplicate is a retransmit of one already used.
   Washer* w = r == Ingest::Accepted ? washer_for(m.node_id) : nullptr;
   if (w != nullptr) {
+    // E7 + M4 closed loop: the trained tree classifies this window, and its phase (gated by the band
+    // rule's "vibrating now", see phase_gate) is what drives the cycle, the dial and the alerts.
+    ai = w->ai.on_window(m, prev_flags, now);
+    m.phase = phase_gate(m.phase, (uint8_t)ai);
     ev = w->cycle.on_message(m, now);
     if (w->log_gate.should_log(m, w->cycle.state(), prev_flags, now)) g_log.push(make_record(m, w->cycle.state(), now));
   }
@@ -80,8 +85,8 @@ void handle_node_msg(const uint8_t* mac, const node_msg_t& in) {
     xQueueSend(q_notices, &n, 0);
   }
   counts[(int)r]++;
-  Serial.printf("rx node=%u seq=%lu %s phase=%u std=%u vstd=%u lo=%u hi=%u lid=%u (raw %u) ev=%u (acc=%lu dup=%lu rej=%lu)\n",
-                m.node_id, (unsigned long)m.seq, name(r), m.phase, m.std_mg, m.vstd_mg, m.lo_mg, m.hi_mg,
+  Serial.printf("rx node=%u seq=%lu %s phase=%u ai=%d std=%u vstd=%u lo=%u hi=%u lid=%u (raw %u) ev=%u (acc=%lu dup=%lu rej=%lu)\n",
+                m.node_id, (unsigned long)m.seq, name(r), m.phase, ai, m.std_mg, m.vstd_mg, m.lo_mg, m.hi_mg,
                 (m.flags & FLAG_LID_OPEN) ? 1 : 0, raw_open ? 1 : 0, (unsigned)ev,
                 (unsigned long)counts[0], (unsigned long)counts[1], (unsigned long)counts[2]);
 }

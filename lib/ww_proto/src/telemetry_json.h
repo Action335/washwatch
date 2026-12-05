@@ -3,11 +3,13 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "node_table.h"
+#include "phase_ai.h"
 #include "washer_cycle.h"
 
 struct WasherView {
   uint8_t node_id;
   const WasherCycle* cycle;
+  const PhaseAI* ai;  // the E7 classifier's phase as "ai_phase"; nullptr leaves the key out
 };
 
 struct GatewaySensors {

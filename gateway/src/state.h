@@ -7,6 +7,7 @@
 #include "batch_json.h"
 #include "lid_filter.h"
 #include "node_table.h"
+#include "phase_ai.h"
 #include "record_buffer.h"
 #include "telemetry_json.h"
 #include "washer_cycle.h"
@@ -18,6 +19,7 @@ struct Washer {
   WasherCycle cycle;
   LogGate log_gate;  // which of its windows go to the training log
   LidFilter lid;     // reed chatter filter, applied before anything reads the lid flag
+  PhaseAI ai;        // E7: the trained classifier's phase, reported as the shadow's ai_phase
 };
 
 // Nominal cycle lengths (minutes): set them from each washer's own display.
