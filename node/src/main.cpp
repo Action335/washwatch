@@ -43,11 +43,16 @@ struct Event {
 };
 
 static QueueHandle_t q_events;
+// At most one lid event waits in the queue: a chattering reed (shaking, spin) fires the ISR dozens of
+// times a second, which used to send a message per edge (~27/s) and could crowd windows out of the queue.
+static volatile bool lid_pending = false;
 
 static void IRAM_ATTR on_lid_change() {
+  if (lid_pending) return;
+  lid_pending = true;
   Event e = {EventKind::Lid, {}, false};
   BaseType_t woken = pdFALSE;
-  xQueueSendFromISR(q_events, &e, &woken);  // a full queue drops it; the next window carries the lid state
+  if (xQueueSendFromISR(q_events, &e, &woken) != pdTRUE) lid_pending = false;  // full: the next window carries the lid state
   if (woken) portYIELD_FROM_ISR();
 }
 
@@ -90,12 +95,16 @@ static void link_task(void*) {
   esp_task_wdt_add(nullptr);
   uint32_t seq = 0;
   Event last = {EventKind::Window, {}, true};  // until the first window: no vibration data
+  bool lid_sent = digitalRead(PIN_LID) == LID_OPEN_LEVEL;  // lid state in the last message sent
   for (;;) {
     esp_task_wdt_reset();
     Event e;
     if (xQueueReceive(q_events, &e, pdMS_TO_TICKS(1000)) != pdTRUE) continue;
     if (e.kind == EventKind::Lid) {
       vTaskDelay(pdMS_TO_TICKS(LID_DEBOUNCE_MS));  // let the reed contact settle, then read it
+      lid_pending = false;
+      // Only a real change goes out at once; chatter that settles back is left to the next window.
+      if ((digitalRead(PIN_LID) == LID_OPEN_LEVEL) == lid_sent) continue;
     } else {
       last = e;
     }
@@ -113,6 +122,7 @@ static void link_task(void*) {
     m.hi_mg = last.stats.hi_mg;
     m.phase = last.imu_fault ? PHASE_IDLE : phase_from_std(last.stats.std_mg);
     m.flags = (last.imu_fault ? FLAG_IMU_FAULT : 0) | (digitalRead(PIN_LID) == LID_OPEN_LEVEL ? FLAG_LID_OPEN : 0);
+    lid_sent = (m.flags & FLAG_LID_OPEN) != 0;
     bool acked = link_send(m);
 
     Serial.printf("%s seq=%lu mean=%u std=%u p2p=%u vstd=%u lo=%u hi=%u phase=%u lid=%s%s ch=%u %s\n",
