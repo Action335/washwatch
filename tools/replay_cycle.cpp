@@ -1,10 +1,14 @@
-﻿// Replays data/feed_all.csv through the real gateway logic (WasherCycle + phase_from_bands, and the
+// Replays data/feed_all.csv through the real gateway logic (WasherCycle + phase_from_bands, and the
 // PhaseAI classifier) and prints every cycle event per washer, to check the done rule against real
 // cycles. With --features it also writes each row's 20 model inputs and the model's phase, so they
 // can be checked against tools/train_phase.py's own features (pandas) for the same rows.
 // Build + run (host g++ is the WinLibs one, see README):
 //   g++ -std=c++17 -O2 -Ilib/ww_proto/src tools/replay_cycle.cpp lib/ww_proto/src/washer_cycle.cpp lib/ww_proto/src/phase_ai.cpp -o replay
 //   ./replay data/feed_all.csv [washer1_nominal_min washer2_nominal_min] [--features out.csv]
+//            [--reboot <ts_ms> [--restore]]
+// --reboot simulates a gateway reboot at that time (6 Dec 2026: brownout at 10:53): the cycles and
+// the classifier start fresh, as they did before persist.cpp; with --restore the cycles come back
+// from a snapshot, as the gateway's NVS restore does now.
 // The Feed only holds what the gateway logged and uploaded, so Feed gaps are missing messages
 // here too (the real gateway saw any that were lost on upload rather than over ESP-NOW). For the
 // same reason every row is a window the Feed kept: PhaseAI stores them all, without its own gate.
@@ -38,10 +42,14 @@ static const char* name(CycleEvent e) {
 int main(int argc, char** argv) {
   const char* features_path = nullptr;
   bool use_ai = false;  // --ai: the classifier's phase drives WasherCycle, as on the gateway
+  long long reboot_ts = 0;
+  bool restore = false;
   std::vector<const char*> args;
   for (int i = 1; i < argc; i++) {
     if (std::strcmp(argv[i], "--features") == 0 && i + 1 < argc) features_path = argv[++i];
     else if (std::strcmp(argv[i], "--ai") == 0) use_ai = true;
+    else if (std::strcmp(argv[i], "--reboot") == 0 && i + 1 < argc) reboot_ts = std::atoll(argv[++i]);
+    else if (std::strcmp(argv[i], "--restore") == 0) restore = true;
     else args.push_back(argv[i]);
   }
   if (args.empty()) {
@@ -86,6 +94,17 @@ int main(int argc, char** argv) {
   const long long t0 = rows.front().ts;
   std::string started[3];
   for (const Row& r : rows) {
+    if (reboot_ts != 0 && r.ts >= reboot_ts) {
+      const uint32_t now = (uint32_t)(r.ts - t0);
+      for (int w = 1; w <= 2; w++) {
+        CycleSnapshot snap = cycles[w].snapshot(now);
+        cycles[w] = WasherCycle(nominal[w]);
+        ai[w] = PhaseAI();
+        bool ok = restore && cycles[w].restore(snap, now, 0);
+        std::printf("w%d %s gateway reboot%s\n", w, r.time.c_str(), ok ? ", cycle restored" : ", cycle lost");
+      }
+      reboot_ts = 0;
+    }
     node_msg_t m = {};
     m.ver = MSG_VERSION;
     m.node_id = (uint8_t)r.washer;

@@ -2,8 +2,8 @@
 
 #include <Arduino.h>
 #include <DHT.h>
-#include <ESP32Servo.h>
 
+#include "persist.h"
 #include "rain_watch.h"
 #include "state.h"
 
@@ -25,12 +25,51 @@ constexpr uint32_t LOOP_MS = 200;
 #endif
 constexpr uint32_t DHT_PERIOD_MS = 2000;
 
+// Servos share the board's 5 V, and a servo starting to move pulls a current spike; with all four
+// driven at once, plus Wi-Fi TX on a weak link, the gateway browned out (6 Dec 2026 10:53, reset
+// mid-cycle). So only one servo moves at a time, and only when its angle changes; after
+// SERVO_SETTLE_MS its pulses stop (the light dial and flag stay put on gear friction), so idle
+// servos draw nothing and can't hum or jitter.
+constexpr uint32_t SERVO_SETTLE_MS = 700;  // SG90: ~0.3 s for 180 deg, with margin
+constexpr uint32_t SERVO_HZ = 50, SERVO_BITS = 16, SERVO_PERIOD_US = 20000;
+constexpr int SERVO_MIN_US = 544, SERVO_MAX_US = 2400;  // the ESP32Servo defaults used until now
+constexpr size_t SERVO_COUNT = 2 * WASHER_COUNT;  // index 2i = washer i's dial, 2i+1 its flag
+
 constexpr UBaseType_t CONTROL_TASK_PRIO = 4;  // below receive, above cloud
 constexpr uint32_t CONTROL_TASK_STACK = 4096;
 
 static DHT dht(PIN_DHT, DHT_TYPE);
-static Servo dial[WASHER_COUNT], flag[WASHER_COUNT];
 static RainWatch rain_watch;
+
+static int servo_pin(size_t s) { return s % 2 == 0 ? PIN_DIAL[s / 2] : PIN_FLAG[s / 2]; }
+static int servo_deg[SERVO_COUNT];  // last angle sent; -1 = unknown (after boot)
+static int moving = -1;             // the servo being driven now, or -1
+static uint32_t moving_since = 0;
+static size_t next_servo = 0;       // round robin, so a busy dial can't starve a flag
+
+static void servo_pulse(size_t s, int deg) {
+  uint32_t us = map(deg, 0, 180, SERVO_MIN_US, SERVO_MAX_US);
+  ledcWrite(s, us * ((1u << SERVO_BITS) - 1) / SERVO_PERIOD_US);
+}
+
+// Drives at most one servo towards its target; call every loop.
+static void servo_step(const int target[SERVO_COUNT], uint32_t now) {
+  if (moving >= 0) {
+    if (now - moving_since < SERVO_SETTLE_MS) return;
+    ledcWrite(moving, 0);  // no pulses: the servo stops driving
+    moving = -1;
+  }
+  for (size_t k = 0; k < SERVO_COUNT; k++) {
+    size_t s = (next_servo + k) % SERVO_COUNT;
+    if (servo_deg[s] == target[s]) continue;
+    servo_pulse(s, target[s]);
+    servo_deg[s] = target[s];
+    moving = s;
+    moving_since = now;
+    next_servo = (s + 1) % SERVO_COUNT;
+    return;
+  }
+}
 
 static int dial_angle(uint16_t minutes, int max_min) {
   return map(constrain(minutes, 0, max_min), 0, max_min, 180, 0);
@@ -58,7 +97,7 @@ static void control_task(void*) {
       h = dht.readHumidity();
     }
 
-    int dial_deg[WASHER_COUNT], flag_deg[WASHER_COUNT];
+    int target[SERVO_COUNT];
     xSemaphoreTake(g_state_mtx, portMAX_DELAY);
     g_env.pir = pir;
     g_env.rain_raw = rain;
@@ -68,15 +107,13 @@ static void control_task(void*) {
     }
     for (size_t i = 0; i < WASHER_COUNT; i++) {
       const WasherCycle& c = g_washers[i].cycle;
-      dial_deg[i] = dial_angle(c.minutes_left(now), DIAL_MAX_MIN[i]);
-      flag_deg[i] = c.state() == WasherState::Done ? FLAG_UP : FLAG_DOWN;
+      target[2 * i] = dial_angle(c.minutes_left(now), DIAL_MAX_MIN[i]);
+      target[2 * i + 1] = c.state() == WasherState::Done ? FLAG_UP : FLAG_DOWN;
     }
     xSemaphoreGive(g_state_mtx);
 
-    for (size_t i = 0; i < WASHER_COUNT; i++) {
-      dial[i].write(dial_deg[i]);
-      flag[i].write(flag_deg[i]);
-    }
+    servo_step(target, now);
+    persist_tick(now);
   }
 }
 
@@ -84,9 +121,11 @@ void control_start() {
   pinMode(PIN_PIR, INPUT);
   analogReadResolution(12);
   dht.begin();
-  for (size_t i = 0; i < WASHER_COUNT; i++) {
-    dial[i].attach(PIN_DIAL[i]);
-    flag[i].attach(PIN_FLAG[i]);
+  for (size_t s = 0; s < SERVO_COUNT; s++) {
+    ledcSetup(s, SERVO_HZ, SERVO_BITS);
+    ledcWrite(s, 0);
+    ledcAttachPin(servo_pin(s), s);
+    servo_deg[s] = -1;  // unknown: each one is driven to its target once, one after another
   }
   xTaskCreate(control_task, "control", CONTROL_TASK_STACK, nullptr, CONTROL_TASK_PRIO, nullptr);
 }

@@ -350,6 +350,105 @@ void test_collect_right_after_spin_needs_new_motion() {
   TEST_ASSERT_TRUE(c.state() == WasherState::Idle);
 }
 
+
+// --- Surviving a gateway reboot (snapshot / restore) ---
+
+// 6 Dec 2026: washer 1 loaded 10:32, gentle wash, gateway brownout 10:53. Without the snapshot the
+// fresh WasherCycle never started again (no lid, wash too gentle for the 15-min no-lid start).
+void test_restore_keeps_a_running_cycle_across_reboot() {
+  WasherCycle before(60);
+  TEST_ASSERT_TRUE(start(before, 0) == CycleEvent::Started);
+  feed(before, PHASE_WASH, 1 * MIN, 20 * MIN);
+  CycleSnapshot s = before.snapshot(20 * MIN);
+
+  // Reboot: millis() starts again near 0; the gateway was down 40 s.
+  WasherCycle after(60);
+  TEST_ASSERT_TRUE(after.restore(s, 1000, 40000));
+  TEST_ASSERT_TRUE(after.state() == WasherState::Running);
+  // 20 min 40 s into a 60-min cycle.
+  TEST_ASSERT_EQUAL(40, after.minutes_left(1000));
+  // The rest of the cycle: more wash, a final spin late, then quiet -> Done.
+  const uint32_t t0 = 1000;
+  TEST_ASSERT_TRUE(feed(after, PHASE_WASH, t0, t0 + 25 * MIN) == CycleEvent::None);
+  TEST_ASSERT_TRUE(feed(after, PHASE_SPIN, t0 + 25 * MIN, t0 + 32 * MIN) == CycleEvent::None);
+  TEST_ASSERT_TRUE(feed(after, PHASE_IDLE, t0 + 32 * MIN, t0 + 35 * MIN) == CycleEvent::Done);
+}
+
+void test_fresh_cycle_after_reboot_misses_gentle_wash() {
+  // The failure the snapshot fixes: same wash, no restore.
+  WasherCycle c(60);
+  CycleEvent e = CycleEvent::None;
+  for (uint32_t i = 0; i < 30 * MIN / 2000; i++) {
+    CycleEvent x = c.on_message(msg(i % 3 == 2 ? PHASE_IDLE : PHASE_WASH), i * 2000);
+    if (x != CycleEvent::None) e = x;
+  }
+  TEST_ASSERT_TRUE(e == CycleEvent::None);
+  TEST_ASSERT_TRUE(c.state() == WasherState::Idle);
+}
+
+void test_restore_keeps_done_and_reminder() {
+  WasherCycle before(45);
+  start(before, 0);
+  feed(before, PHASE_WASH, 1 * MIN, 30 * MIN);
+  feed(before, PHASE_SPIN, 30 * MIN, 40 * MIN);
+  TEST_ASSERT_TRUE(feed(before, PHASE_IDLE, 40 * MIN, 43 * MIN) == CycleEvent::Done);
+  CycleSnapshot s = before.snapshot(50 * MIN);  // done for ~8 min
+  WasherCycle after(45);
+  TEST_ASSERT_TRUE(after.restore(s, 0, 60000));
+  TEST_ASSERT_TRUE(after.state() == WasherState::Done);
+  // Reminder 15 min after done: ~6 min more after the 1-min downtime.
+  TEST_ASSERT_TRUE(feed(after, PHASE_IDLE, 0, 5 * MIN) == CycleEvent::None);
+  TEST_ASSERT_TRUE(feed(after, PHASE_IDLE, 5 * MIN, 8 * MIN) == CycleEvent::Reminder);
+  TEST_ASSERT_TRUE(after.on_message(msg(PHASE_IDLE, true), 8 * MIN) == CycleEvent::Collected);
+}
+
+void test_downtime_does_not_count_as_quiet() {
+  // Final spin just ended, 30 s of quiet, then a 10-min reboot gap: no data came in, so it must
+  // not be taken as 10 min of quiet (Done needs 2 min of quiet actually seen).
+  WasherCycle before(45);
+  start(before, 0);
+  feed(before, PHASE_WASH, 1 * MIN, 30 * MIN);
+  feed(before, PHASE_SPIN, 30 * MIN, 40 * MIN);
+  feed(before, PHASE_IDLE, 40 * MIN, 40 * MIN + 30000);
+  CycleSnapshot s = before.snapshot(40 * MIN + 30000);
+  WasherCycle after(45);
+  TEST_ASSERT_TRUE(after.restore(s, 0, 10 * MIN));
+  TEST_ASSERT_TRUE(after.on_message(msg(PHASE_IDLE), 0) == CycleEvent::None);
+  TEST_ASSERT_TRUE(feed(after, PHASE_IDLE, 2000, 2 * MIN) == CycleEvent::Done);
+}
+
+void test_restore_rejects_bad_snapshots() {
+  WasherCycle before(60);
+  start(before, 0);
+  CycleSnapshot s = before.snapshot(MIN);
+  WasherCycle other(83);  // another washer's nominal length
+  TEST_ASSERT_FALSE(other.restore(s, 0, 0));
+  TEST_ASSERT_TRUE(other.state() == WasherState::Idle);
+  CycleSnapshot bad = s;
+  bad.version = 0;  // erased flash / never saved
+  WasherCycle c(60);
+  TEST_ASSERT_FALSE(c.restore(bad, 0, 0));
+  bad = s;
+  bad.state = 7;
+  TEST_ASSERT_FALSE(c.restore(bad, 0, 0));
+  TEST_ASSERT_TRUE(c.state() == WasherState::Idle);
+}
+
+void test_restore_downtime_from_wall_clock() {
+  uint32_t d = 123;
+  TEST_ASSERT_TRUE(restore_downtime_ms(0, 1796530000, &d));  // saved before NTP: assume quick
+  TEST_ASSERT_EQUAL_UINT32(0, d);
+  TEST_ASSERT_TRUE(restore_downtime_ms(1796530000, 0, &d));  // no NTP yet after boot
+  TEST_ASSERT_EQUAL_UINT32(0, d);
+  TEST_ASSERT_TRUE(restore_downtime_ms(1796530000, 1796530040, &d));
+  TEST_ASSERT_EQUAL_UINT32(40000, d);
+  TEST_ASSERT_TRUE(restore_downtime_ms(1796530000, 1796530000 + 30 * 60, &d));
+  TEST_ASSERT_EQUAL_UINT32(30 * MIN, d);
+  TEST_ASSERT_FALSE(restore_downtime_ms(1796530000, 1796530000 + 30 * 60 + 1, &d));  // too old
+  TEST_ASSERT_TRUE(restore_downtime_ms(1796530040, 1796530000, &d));  // clock went back
+  TEST_ASSERT_EQUAL_UINT32(0, d);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_starts_idle);
@@ -382,5 +481,11 @@ int main() {
   RUN_TEST(test_washer1_slow_fill_still_starts);
   RUN_TEST(test_no_resume_long_after_done);
   RUN_TEST(test_no_resume_after_final_spin_done);
+  RUN_TEST(test_restore_keeps_a_running_cycle_across_reboot);
+  RUN_TEST(test_fresh_cycle_after_reboot_misses_gentle_wash);
+  RUN_TEST(test_restore_keeps_done_and_reminder);
+  RUN_TEST(test_downtime_does_not_count_as_quiet);
+  RUN_TEST(test_restore_rejects_bad_snapshots);
+  RUN_TEST(test_restore_downtime_from_wall_clock);
   return UNITY_END();
 }

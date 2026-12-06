@@ -11,12 +11,14 @@
 #include "control.h"
 #include "espnow_rx.h"
 #include "notify.h"
+#include "persist.h"
 #include "sim_nodes.h"
 #include "state.h"
 #include "task_report.h"
 #include "wifi_config.h"
 
 constexpr uint32_t WIFI_WAIT_MS = 15000;
+constexpr uint32_t CLOCK_WAIT_MS = 5000;  // NTP, so a restored cycle knows how long we were down
 
 void setup() {
   Serial.begin(115200);
@@ -35,6 +37,14 @@ void setup() {
   // The nodes scan for this channel, so print it for the bench check.
   Serial.printf("wifi: %s, channel %d\n", WiFi.status() == WL_CONNECTED ? "connected" : "not connected",
                 WiFi.channel());
+
+  // Restore the saved cycles before any node message can drive them.
+  if (WiFi.status() == WL_CONNECTED) {
+    configTime(7 * 3600, 0, "pool.ntp.org");
+    t0 = millis();
+    while (time(nullptr) < 1700000000 && millis() - t0 < CLOCK_WAIT_MS) delay(100);
+  }
+  persist_restore();
 
   if (esp_now_init() != ESP_OK) {
     Serial.println("esp_now_init failed, rebooting");

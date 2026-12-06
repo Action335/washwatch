@@ -49,6 +49,39 @@ constexpr uint8_t BUMP_WINDOWS = 3;
 enum class WasherState : uint8_t { Idle, Running, Done };
 enum class CycleEvent : uint8_t { None, Started, Done, Reminder, Collected };
 
+// Saved to flash so a gateway reboot mid-cycle doesn't forget the cycle (6 Dec 2026: a brownout at
+// 10:53 reset both running washers to Idle; washer 1's gentle wash was never picked up again and
+// got no done alert). Times are kept as ages (ms before the save), since millis() restarts at 0.
+constexpr uint8_t SNAPSHOT_VERSION = 1;
+// A snapshot older than this (by wall clock) is dropped: the washer may have finished, been
+// emptied and reloaded meanwhile. A brownout reboot is back in well under a minute.
+constexpr uint32_t MAX_RESTORE_GAP_MS = 30 * 60 * 1000;
+
+struct CycleSnapshot {
+  uint8_t version;
+  uint8_t state;
+  uint8_t bits;  // SNAP_* below
+  uint8_t score;
+  uint16_t long_score;
+  uint16_t spin_windows;
+  uint16_t nominal_min;
+  uint16_t reserved;
+  uint32_t age_started_ms;
+  uint32_t age_done_ms;
+  uint32_t age_quiet_ms;
+  uint32_t age_lid_ms;
+  uint32_t age_run_start_ms;
+  uint32_t age_last_spin_ms;
+};
+enum : uint8_t {
+  SNAP_QUIET = 1, SNAP_LID_SEEN = 2, SNAP_LID_WAS_OPEN = 4,
+  SNAP_COLLECT_LID = 8, SNAP_DONE_BY_SPIN = 16, SNAP_REMINDED = 32,
+};
+
+// How long the gateway was down, from the wall-clock (epoch seconds, 0 = unknown) of the save and
+// of now. Unknown clocks count as a quick reboot (0). Returns false if the snapshot is too old.
+bool restore_downtime_ms(uint32_t saved_epoch_s, uint32_t now_epoch_s, uint32_t* downtime_ms);
+
 class WasherCycle {
  public:
   // nominal_min: the washer's usual cycle length, for minutes left and for telling the final
@@ -59,6 +92,12 @@ class WasherCycle {
   WasherState state() const { return state_; }
   // 0 unless running; while running it counts down but stays at least 1.
   uint16_t minutes_left(uint32_t now_ms) const;
+
+  CycleSnapshot snapshot(uint32_t now_ms) const;
+  // Puts back a saved cycle. The downtime counts towards the cycle's length (started, done, lid,
+  // spin times move back by it) but not towards quiet: no data came in, so it isn't known to be
+  // quiet. Returns false and changes nothing if the snapshot is invalid or for another washer.
+  bool restore(const CycleSnapshot& s, uint32_t now_ms, uint32_t downtime_ms);
 
  private:
   bool final_spin_seen() const;

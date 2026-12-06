@@ -105,3 +105,56 @@ uint16_t WasherCycle::minutes_left(uint32_t now_ms) const {
   uint32_t elapsed_min = (now_ms - started_ms_) / 60000;
   return elapsed_min + 1 > nominal_min_ ? 1 : nominal_min_ - elapsed_min;
 }
+
+CycleSnapshot WasherCycle::snapshot(uint32_t now_ms) const {
+  CycleSnapshot s = {};
+  s.version = SNAPSHOT_VERSION;
+  s.state = (uint8_t)state_;
+  s.bits = (quiet_ ? SNAP_QUIET : 0) | (lid_seen_ ? SNAP_LID_SEEN : 0) | (lid_was_open_ ? SNAP_LID_WAS_OPEN : 0) |
+           (collect_lid_ ? SNAP_COLLECT_LID : 0) | (done_by_spin_ ? SNAP_DONE_BY_SPIN : 0) |
+           (reminded_ ? SNAP_REMINDED : 0);
+  s.score = score_;
+  s.long_score = long_score_;
+  s.spin_windows = spin_windows_;
+  s.nominal_min = nominal_min_;
+  s.age_started_ms = now_ms - started_ms_;
+  s.age_done_ms = now_ms - done_ms_;
+  s.age_quiet_ms = now_ms - quiet_since_ms_;
+  s.age_lid_ms = now_ms - last_lid_ms_;
+  s.age_run_start_ms = now_ms - run_start_ms_;
+  s.age_last_spin_ms = now_ms - last_spin_ms_;
+  return s;
+}
+
+bool WasherCycle::restore(const CycleSnapshot& s, uint32_t now_ms, uint32_t downtime_ms) {
+  if (s.version != SNAPSHOT_VERSION || s.nominal_min != nominal_min_ || s.state > (uint8_t)WasherState::Done ||
+      s.score > START_WINDOWS || s.long_score > START_NO_LID_WINDOWS)
+    return false;
+  state_ = (WasherState)s.state;
+  quiet_ = s.bits & SNAP_QUIET;
+  lid_seen_ = s.bits & SNAP_LID_SEEN;
+  lid_was_open_ = s.bits & SNAP_LID_WAS_OPEN;
+  collect_lid_ = s.bits & SNAP_COLLECT_LID;
+  done_by_spin_ = s.bits & SNAP_DONE_BY_SPIN;
+  reminded_ = s.bits & SNAP_REMINDED;
+  score_ = s.score;
+  long_score_ = s.long_score;
+  spin_windows_ = s.spin_windows;
+  // Unsigned wrap-around is fine: every use is a difference with a later now_ms.
+  started_ms_ = now_ms - s.age_started_ms - downtime_ms;
+  done_ms_ = now_ms - s.age_done_ms - downtime_ms;
+  quiet_since_ms_ = now_ms - s.age_quiet_ms;
+  last_lid_ms_ = now_ms - s.age_lid_ms - downtime_ms;
+  run_start_ms_ = now_ms - s.age_run_start_ms - downtime_ms;
+  last_spin_ms_ = now_ms - s.age_last_spin_ms - downtime_ms;
+  return true;
+}
+
+bool restore_downtime_ms(uint32_t saved_epoch_s, uint32_t now_epoch_s, uint32_t* downtime_ms) {
+  *downtime_ms = 0;
+  if (saved_epoch_s == 0 || now_epoch_s == 0 || now_epoch_s < saved_epoch_s) return true;
+  const uint32_t gap_s = now_epoch_s - saved_epoch_s;
+  if (gap_s > MAX_RESTORE_GAP_MS / 1000) return false;
+  *downtime_ms = gap_s * 1000;
+  return true;
+}
